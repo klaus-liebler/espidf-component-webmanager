@@ -254,7 +254,7 @@ namespace webmanager
                 if (!authenticate_request(req, username, roles))
                 {
                     ESP_LOGW(TAG, "WebSocket: No valid session token");
-                    httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Authentication required");
+                    httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Anmeldung erforderlich");
                     return ESP_FAIL;
                 }
 
@@ -355,7 +355,7 @@ namespace webmanager
             const esp_partition_t *ota_partition = esp_ota_get_next_update_partition(NULL);
             if (ota_partition == nullptr || req->content_len == 0)
             {
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, ota_partition == nullptr ? "No OTA partition" : "Empty upload");
+                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, ota_partition == nullptr ? "Keine OTA-Partition" : "Leere Datei");
                 return ESP_FAIL;
             }
             esp_ota_handle_t ota_handle;
@@ -363,7 +363,7 @@ namespace webmanager
             if (err != ESP_OK)
             {
                 ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
-                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA begin failed");
+                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Firmware-Update konnte nicht beginnen");
                 return ESP_FAIL;
             }
 
@@ -382,7 +382,7 @@ namespace webmanager
                 {
                     ESP_LOGE(TAG, "OTA upload: receive failed (%d)", recv_len);
                     esp_ota_abort(ota_handle);
-                    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Receive error");
+                    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Fehler beim Empfang");
                     return ESP_FAIL;
                 }
                 timeouts = 0;
@@ -391,7 +391,7 @@ namespace webmanager
                 {
                     ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
                     esp_ota_abort(ota_handle);
-                    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Flash write error");
+                    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Fehler beim Schreiben in den Flash");
                     return ESP_FAIL;
                 }
                 remaining -= recv_len;
@@ -402,7 +402,7 @@ namespace webmanager
             if (err != ESP_OK)
             {
                 ESP_LOGE(TAG, "esp_ota_end failed: %s", esp_err_to_name(err));
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err == ESP_ERR_OTA_VALIDATE_FAILED ? "Image invalid" : "OTA end failed");
+                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err == ESP_ERR_OTA_VALIDATE_FAILED ? "Firmware-Datei ungueltig" : "Firmware-Update konnte nicht abgeschlossen werden");
                 return ESP_FAIL;
             }
             esp_app_desc_t newDesc{};
@@ -411,19 +411,19 @@ namespace webmanager
                 strncmp(newDesc.project_name, runningDesc->project_name, sizeof(newDesc.project_name)) != 0)
             {
                 ESP_LOGE(TAG, "OTA image is for project '%s', running '%s' -- not activated", newDesc.project_name, runningDesc->project_name);
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Image is for another project");
+                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Firmware-Datei gehoert zu einem anderen Projekt");
                 return ESP_FAIL;
             }
             err = esp_ota_set_boot_partition(ota_partition);
             if (err != ESP_OK)
             {
                 ESP_LOGE(TAG, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(err));
-                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Activation error");
+                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Firmware konnte nicht aktiviert werden");
                 return ESP_FAIL;
             }
 
             ESP_LOGI(TAG, "OTA: '%s' version '%s' written, rebooting", newDesc.project_name, newDesc.version);
-            httpd_resp_sendstr(req, "Firmware update complete, rebooting now!\n");
+            httpd_resp_sendstr(req, "Firmware-Update abgeschlossen, die Station startet neu.\n");
             vTaskDelay(500 / portTICK_PERIOD_MS);
             esp_restart();
             return ESP_OK;
@@ -1055,7 +1055,7 @@ namespace webmanager
             uint8_t roles = 0;
             if (!authenticate_request(req, outUsername, roles))
             {
-                httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Authentication required");
+                httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Anmeldung erforderlich");
                 return false;
             }
             if (!(roles & (uint8_t)required))
@@ -1464,14 +1464,14 @@ namespace webmanager
             constexpr size_t MAX_PACKAGE_SIZE = 512 * 1024;
             if (req->content_len < sizeof(PackageHeader) || req->content_len > MAX_PACKAGE_SIZE)
             {
-                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Package size invalid");
+                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Paketgroesse ungueltig");
                 return ESP_FAIL;
             }
             std::string tmp = stationDir + "/package.tmp";
             FILE *fd = fopen(tmp.c_str(), "w");
             if (!fd)
             {
-                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot write to storage");
+                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Speicher nicht beschreibbar");
                 return ESP_FAIL;
             }
             size_t remaining = req->content_len;
@@ -1484,7 +1484,7 @@ namespace webmanager
                 {
                     fclose(fd);
                     unlink(tmp.c_str());
-                    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Package reception failed");
+                    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Fehler beim Empfang des Pakets");
                     return ESP_FAIL;
                 }
                 remaining -= n;
@@ -1506,7 +1506,7 @@ namespace webmanager
             if (!copy_file_range(tmp.c_str(), webui.offset, webui.size, webuiTmp.c_str()))
             {
                 unlink(tmp.c_str());
-                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot store web UI");
+                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Weboberflaeche konnte nicht gespeichert werden");
                 return ESP_FAIL;
             }
             packagedWebUiActive = false; // waehrend des Umbenennens die eingebaute ausliefern
@@ -1515,7 +1515,7 @@ namespace webmanager
             if (rename(webuiTmp.c_str(), webuiPath.c_str()) != 0 || rename(tmp.c_str(), pkgPath.c_str()) != 0)
             {
                 strcpy(webUiVersion, "builtin");
-                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot activate package");
+                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Paket konnte nicht aktiviert werden");
                 return ESP_FAIL;
             }
             activate_webui(webui);

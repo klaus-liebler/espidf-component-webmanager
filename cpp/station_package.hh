@@ -79,7 +79,7 @@ namespace webmanager::station_package
         case CheckResult::BAD_VERSION: return "Paketformat wird von dieser Firmware nicht unterstuetzt";
         case CheckResult::BAD_LAYOUT: return "Paket beschaedigt (Kopf/Abschnitte)";
         case CheckResult::WRONG_NODE: return "Paket ist fuer eine andere Station";
-        case CheckResult::WRONG_COMPAT: return "Paket passt nicht zur Firmware (anderes Hausmodell/Protokoll) - erst die passende Firmware aufspielen";
+        case CheckResult::WRONG_COMPAT: return "Paket passt nicht zur Firmware dieser Station (fuer eine andere Firmware-Version gebaut) - Paket und Firmware gemeinsam bauen und beide aufspielen";
         }
         return "?";
     }
