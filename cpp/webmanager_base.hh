@@ -1240,6 +1240,34 @@ namespace webmanager
             return ESP_OK;
         }
 
+        // Ziel nach erfolgreichem Login: der Pfad aus dem Referer (die Seite mit dem Login-Formular;
+        // bei gleichem Ursprung schickt der Browser die volle URL). Nur der Pfad wird uebernommen, nie
+        // Host/Schema - so kann der Referer nicht auf eine fremde Seite umlenken. Sonst und bei
+        // ungewoehnlichen Zeichen: "/".
+        static void login_return_path(httpd_req_t *req, char *out, size_t out_len)
+        {
+            strlcpy(out, "/", out_len);
+            char referer[160];
+            if (httpd_req_get_hdr_value_str(req, "Referer", referer, sizeof(referer)) != ESP_OK)
+                return;
+            const char *p = strstr(referer, "://");
+            if (!p)
+                return;
+            p = strchr(p + 3, '/');  // Beginn des Pfads hinter dem Host
+            if (!p || p[1] == '/' || strncmp(p, "/login", 6) == 0)
+                return;
+            size_t n = 0;
+            for (; p[n] != '\0' && p[n] != '?' && p[n] != '#'; n++)
+            {
+                const char c = p[n];
+                const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '_' || c == '.';
+                if (!ok || n + 1 >= out_len)
+                    return;
+            }
+            memcpy(out, p, n);
+            out[n] = '\0';
+        }
+
         esp_err_t handle_login_post(httpd_req_t *req)
         {
             char buf[256] = {0};
@@ -1278,8 +1306,12 @@ namespace webmanager
                 char session_cookie_buf[160];
                 char username_cookie_buf[160];
                 set_session_cookies(req, token, user.username, session_cookie_buf, username_cookie_buf);
+                // Zurueck auf die Seite, auf der das Login-Formular erschien (z. B. /mobil, auch als
+                // installierte App), statt immer auf "/".
+                char location[96];
+                login_return_path(req, location, sizeof(location));
                 httpd_resp_set_status(req, "303 See Other");
-                httpd_resp_set_hdr(req, "Location", "/");
+                httpd_resp_set_hdr(req, "Location", location);
                 httpd_resp_sendstr(req, "");
                 return ESP_OK;
             }
