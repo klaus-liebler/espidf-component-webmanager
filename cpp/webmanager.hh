@@ -94,7 +94,7 @@ namespace webmanager
 
         void connectAsSTA(time_t now_us)
         {
-            ESP_LOGI(TAG, "Trying to connect as station. {'ssid':'%s', 'password':'%s', 'fallback':'%s'}", wifi_config_sta.sta.ssid, wifi_config_sta.sta.password, fallbackToStoredStaConfig?"STORED_STA":"AP");
+            ESP_LOGI(TAG, "Trying to connect as station. {'ssid':'%s', 'password_len':%d, 'fallback':'%s'}", wifi_config_sta.sta.ssid, (int)strnlen((const char*)wifi_config_sta.sta.password, sizeof(wifi_config_sta.sta.password)), fallbackToStoredStaConfig?"STORED_STA":"AP");
             ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config_sta));
             ESP_ERROR_CHECK(esp_wifi_connect());
             this->setStatus(WorkingState::KEEP_CONNECTION, now_us+COMMON_TIMEOUT_US, FAR_FUTURE, FAR_FUTURE);
@@ -189,17 +189,17 @@ namespace webmanager
             {
                 /* different password or password does not exist in flash: save new password */
                 GOTO_ERROR_ON_ERROR(nvs_set_str(handle, nvs_key_wifi_password, (const char *)wifi_config_sta.sta.password), "Unable to nvs_set_str(handle, \"password\", password_sta)");
-                ESP_LOGI(TAG, "wifi_manager_wrote wifi_sta_config: password: %s", wifi_config_sta.sta.password);
+                ESP_LOGI(TAG, "wifi_manager_wrote wifi_sta_config (password length %d)", (int)strnlen((const char*)wifi_config_sta.sta.password, sizeof(wifi_config_sta.sta.password)));
                 changePassword = true;
             }
             if (changeSsid || changePassword)
             {
                 ret = nvs_commit(handle);
-                ESP_LOGI(TAG, "Updated Ssid '%s' and/or password '%s' have been written to flash", wifi_config_sta.sta.ssid, wifi_config_sta.sta.password);
+                ESP_LOGI(TAG, "Updated Ssid '%s' and/or password (length %d) have been written to flash", wifi_config_sta.sta.ssid, (int)strnlen((const char*)wifi_config_sta.sta.password, sizeof(wifi_config_sta.sta.password)));
             }
             else
             {
-                ESP_LOGI(TAG, "Ssid '%s' and/or password '%s' have not been changed.", wifi_config_sta.sta.ssid, wifi_config_sta.sta.password);
+                ESP_LOGI(TAG, "Ssid '%s' and/or password (length %d) have not been changed.", wifi_config_sta.sta.ssid, (int)strnlen((const char*)wifi_config_sta.sta.password, sizeof(wifi_config_sta.sta.password)));
             }
         error:
             nvs_close(handle);
@@ -224,7 +224,7 @@ namespace webmanager
                 ret=ESP_FAIL;
                 goto error;
             }
-            ESP_LOGI(TAG, "Successfully read Wifi credentials {'ssid':'%s', 'password':'%s'}", wifi_config_sta.sta.ssid, wifi_config_sta.sta.password);
+            ESP_LOGI(TAG, "Successfully read Wifi credentials {'ssid':'%s', 'password_len':%d}", wifi_config_sta.sta.ssid, (int)strnlen((const char*)wifi_config_sta.sta.password, sizeof(wifi_config_sta.sta.password)));
             ret = (wifi_config_sta.sta.ssid[0] == '\0') ? ESP_FAIL : ESP_OK;
         error:
             nvs_close(handle);
@@ -276,7 +276,7 @@ namespace webmanager
                 }
                 break;
             case WIFI_EVENT_STA_CONNECTED:
-                ESP_LOGI(TAG, "Established connection to SSID successfully. Now, waiting for a IP address... {'ssid':'%s', 'password':'%s'}", wifi_config_sta.sta.ssid, wifi_config_sta.sta.password);
+                ESP_LOGI(TAG, "Established connection to SSID successfully. Now, waiting for a IP address... {'ssid':'%s'}", wifi_config_sta.sta.ssid);
                 staConnectionState = true;
                 create_or_update_sta_config();
                 fallbackToStoredStaConfig=true;
@@ -384,7 +384,7 @@ namespace webmanager
             strncpy((char *)wifi_config_sta.sta.password, req.password, MAX_PASSPHRASE_LEN - 1 );
             wifi_config_sta.sta.ssid[MAX_SSID_LEN - 1] = '\0';
             wifi_config_sta.sta.password[MAX_PASSPHRASE_LEN - 1] = '\0';
-            ESP_LOGI(TAG, "Got a new ssid '%s' and password '%s' from browser.", wifi_config_sta.sta.ssid, wifi_config_sta.sta.password);
+            ESP_LOGI(TAG, "Got a new ssid '%s' and password (length %d) from browser.", wifi_config_sta.sta.ssid, (int)strnlen((const char*)wifi_config_sta.sta.password, sizeof(wifi_config_sta.sta.password)));
             if (!xSemaphoreTake(webmanager_semaphore, portMAX_DELAY))
                 return eMessageReceiverResult::FOR_ME_BUT_FAILED;
             now_us = esp_timer_get_time();
