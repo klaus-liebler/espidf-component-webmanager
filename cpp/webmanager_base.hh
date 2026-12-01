@@ -86,6 +86,12 @@ namespace webmanager
 
         httpd_handle_t http_server{nullptr};
         int websocket_file_descriptor{-1};
+        // Socket des Websocket-Frames, der gerade bearbeitet wird (httpd-Task): die direkte Antwort
+        // geht dorthin, nicht an die zuletzt aktive Verbindung (websocket_file_descriptor) - sonst
+        // landet sie bei einer anderen Verbindung (zweiter Tab, alter Socket vor einem Neuladen) und
+        // der Anfragende wartet bis zum Timeout.
+        int answer_fd{-1};
+        httpd_req_t *answer_req{nullptr}; // nur waehrend der Bearbeitung eines Frames (httpd-Task)
 
         // Stationspaket (s. station_package.hh), nur aktiv nach EnableStationPackage().
         bool stationPackageEnabled{false};
@@ -200,19 +206,20 @@ namespace webmanager
             assert(a->buffer);
             assert(a->buffer_len);
             assert(myself);
-            if (myself->http_server && myself->websocket_file_descriptor != -1)
+            if (myself->http_server && a->fd != -1)
             {
                 httpd_ws_frame_t ws_pkt = {false, false, HTTPD_WS_TYPE_BINARY, a->buffer, a->buffer_len};
-                esp_err_t ret = httpd_ws_send_frame_async(myself->http_server, myself->websocket_file_descriptor, &ws_pkt);
+                esp_err_t ret = httpd_ws_send_frame_async(myself->http_server, a->fd, &ws_pkt);
                 if (ret == ESP_OK)
                 {
-                    ESP_LOGD(TAG, "httpd_ws_send_frame_async: data_len:%u\n", ws_pkt.len);
+                    ESP_LOGD(TAG, "httpd_ws_send_frame_async: fd %d, data_len:%u", a->fd, ws_pkt.len);
                 }
                 else
                 {
-                    ESP_LOGW(TAG, "httpd_ws_send_frame_async failed (0x%x). Invalidating websocket session fd %d", (unsigned int)ret, myself->websocket_file_descriptor);
-                    httpd_sess_trigger_close(myself->http_server, myself->websocket_file_descriptor);
-                    myself->websocket_file_descriptor = -1;
+                    ESP_LOGW(TAG, "httpd_ws_send_frame_async failed (0x%x), %u bytes lost. Closing websocket session fd %d", (unsigned int)ret, (unsigned)a->buffer_len, a->fd);
+                    httpd_sess_trigger_close(myself->http_server, a->fd);
+                    if (myself->websocket_file_descriptor == a->fd)
+                        myself->websocket_file_descriptor = -1;
                 }
                 // should be syncronous. So the buffer can be deleted, when the function returns
             }
@@ -273,8 +280,10 @@ namespace webmanager
 
             httpd_ws_frame_t ws_pkt = {false, false, HTTPD_WS_TYPE_BINARY, nullptr, 0};
 
-            // always store the last websocket file descriptor
+            // always store the last websocket file descriptor (Ziel fuer Benachrichtigungen ohne Anfrage);
+            // die direkte Antwort auf diesen Frame geht an seinen eigenen Socket (answer_fd)
             this->websocket_file_descriptor = httpd_req_to_sockfd(req);
+            this->answer_fd = this->websocket_file_descriptor;
 
             /* Set max_len = 0 to get the frame len */
             esp_err_t ret = httpd_ws_recv_frame(req, &ws_pkt, 0);
@@ -313,8 +322,12 @@ namespace webmanager
                 delete[] buf;
                 return ESP_OK;
             }
-            // one answer at a time (the httpd task): one buffer, SendRawAsync() copies
+            // one answer at a time (the httpd task): one buffer. Die direkte Antwort geht synchron ueber
+            // diesen Request raus (send_answer -> httpd_ws_send_frame), nicht ueber httpd_queue_work:
+            // die Warteschlange kann gerade voll sein (FirmwareLogPlugin schickt nach RequestLogHistory
+            // seinen ganzen Puffer) - die Antwort ging dann still verloren, der Browser wartete bis zum Timeout.
             answered = false;
+            answer_req = req;
             WsProtocol::Responder reply(header, answer_buffer, ANSWER_BUFFER_SIZE, send_answer, this);
             eMessageReceiverResult success = ProvideWebsocketMessage(this, reply, buf, ws_pkt.len);
             if (success == eMessageReceiverResult::NOT_FOR_ME && plugins)
@@ -338,6 +351,7 @@ namespace webmanager
                 ESP_LOGW(TAG, "Request for namespace %u has been implemented by plugin, but processing failed", (unsigned)header.namespaceId);
                 if (!answered) reply.Error(WsProtocol::ErrorCode::Failed, "the request failed");
             }
+            answer_req = nullptr;
             delete[] buf;
             return ESP_OK;
         }
@@ -1786,7 +1800,16 @@ namespace webmanager
                 return;
             }
             self->answered = true;
-            self->SendRawAsync(data, len);
+            if (self->answer_req)
+            {
+                // im httpd-Task, waehrend der Frame bearbeitet wird: direkt senden
+                httpd_ws_frame_t pkt = {false, false, HTTPD_WS_TYPE_BINARY, const_cast<uint8_t *>(data), len};
+                esp_err_t ret = httpd_ws_send_frame(self->answer_req, &pkt);
+                if (ret != ESP_OK)
+                    ESP_LOGW(TAG, "answer of %u bytes could not be sent (%s)", (unsigned)len, esp_err_to_name(ret));
+                return;
+            }
+            self->SendRawAsyncTo(self->answer_fd, data, len);
         }
 
         // A later answer (any task): like send_answer, but it does not touch 'answered' (the httpd task's).
@@ -1821,25 +1844,36 @@ namespace webmanager
             return seconds_epoch > 1684412222; // epoch time when this code has been written
         }
 
+        // An die zuletzt aktive Websocket-Verbindung (Benachrichtigungen, spaete Antworten). Ohne
+        // Verbindung nur ein Debug-Log: Benachrichtigungen laufen auch, wenn niemand zusieht.
         esp_err_t SendRawAsync(const uint8_t* data, size_t len) override
+        {
+            return SendRawAsyncTo(websocket_file_descriptor, data, len, false);
+        }
+
+        // An einen bestimmten Socket; das Ziel wird beim Einreihen festgelegt. warnIfDropped: eine
+        // direkte Antwort, die verloren geht, laesst den Browser bis zum Timeout warten - Warnung.
+        esp_err_t SendRawAsyncTo(int fd, const uint8_t* data, size_t len, bool warnIfDropped = true)
         {
             if (!http_server)
                 return ESP_FAIL;
-            if (websocket_file_descriptor == -1)
+            if (fd == -1)
             {
-                ESP_LOGD(TAG, "SendRawAsync: no active websocket connection (fd==-1), dropping %d bytes", (int)len);
+                if (warnIfDropped)
+                    ESP_LOGW(TAG, "SendRawAsync: no websocket connection, answer of %d bytes dropped", (int)len);
+                else
+                    ESP_LOGD(TAG, "SendRawAsync: no active websocket connection (fd==-1), dropping %d bytes", (int)len);
                 return ESP_ERR_INVALID_STATE;
             }
-            auto *a = new AsyncResponse(data, len);
+            auto *a = new AsyncResponse(data, len, fd);
             esp_err_t ret = httpd_queue_work(http_server, aWebmanagerBase::ws_async_send, a);
             if (ret != ESP_OK)
             {
-                ESP_LOGW(TAG, "SendRawAsync: httpd_queue_work failed with %s (fd=%d)", esp_err_to_name(ret), (int)websocket_file_descriptor);
+                ESP_LOGW(TAG, "SendRawAsync: httpd_queue_work failed with %s (fd=%d), %d bytes dropped", esp_err_to_name(ret), fd, (int)len);
+                // Keine Verbindung abmelden: eine volle Warteschlange heisst nicht, dass der Socket tot ist
+                // (frueher fd = -1 - danach ging alles bis zum naechsten Frame des Browsers still verloren).
+                // Tote Sockets meldet ws_async_send ab.
                 delete (a);
-                if (ret == ESP_ERR_INVALID_ARG || ret == ESP_FAIL)
-                {
-                    websocket_file_descriptor = -1;
-                }
             }
             return ret;
         }

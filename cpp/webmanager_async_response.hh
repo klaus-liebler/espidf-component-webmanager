@@ -9,8 +9,9 @@ class AsyncResponse{
     public:
     uint8_t* buffer;
     size_t buffer_len;
+    int fd; // Ziel-Socket, beim Einreihen festgelegt (nicht erst beim Senden nachgeschlagen)
 
-    AsyncResponse(const uint8_t* data, size_t len){
+    AsyncResponse(const uint8_t* data, size_t len, int fd) : fd(fd){
         buffer_len = len;
         buffer = new uint8_t[len];
         std::memcpy(buffer, data, len);
