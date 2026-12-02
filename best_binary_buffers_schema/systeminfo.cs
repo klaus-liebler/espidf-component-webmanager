@@ -60,5 +60,12 @@ public class ResponseSystemData
 	public ushort ChipRevision;
 	public byte ChipCores;
 	public float ChipTemperature;
+	// Speicher in Byte: Flash wie vom Chip gemeldet (esp_flash_get_physical_size), interner RAM und
+	// PSRAM als Summe der Heap-Bereiche (heap_caps_get_total_size); PsramSize 0 = kein PSRAM aktiv.
+	public uint FlashSize;
+	public uint InternalRamSize;
+	public uint FreeInternalRam;
+	public uint PsramSize;
+	public uint FreePsram;
 	[BinaryMaxItemCount(16)] public IPartitionInfo[] Partitions;
 }

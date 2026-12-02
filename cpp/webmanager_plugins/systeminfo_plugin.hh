@@ -3,6 +3,8 @@
 #include "webmanager_interfaces.hh"
 #include "wsprotocol_cpp/ws_protocol.hh"
 #include <driver/temperature_sensor.h>
+#include <esp_flash.h>
+#include <esp_heap_caps.h>
 #define TAG "SYSINFO"
 
 class SystemInfoPlugin : public webmanager::iWebmanagerPlugin
@@ -100,6 +102,14 @@ private:
         resp.chipRevision = chip_info.revision;
         resp.chipCores = chip_info.cores;
         resp.chipTemperature = tsens_out;
+        uint32_t flashSize{0};
+        if (esp_flash_get_physical_size(esp_flash_default_chip, &flashSize) != ESP_OK)
+            flashSize = 0;
+        resp.flashSize = flashSize;
+        resp.internalRamSize = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+        resp.freeInternalRam = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        resp.psramSize = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+        resp.freePsram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
         resp.partitionsData = partitions_scratch;
         resp.partitionsCount = partitions_count;
         resp.partitionsDataSize = partitions_pos;
