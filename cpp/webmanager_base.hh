@@ -901,6 +901,30 @@ namespace webmanager
             *dst = '\0';
         }
 
+        // Liest das Feld 'name' aus einem application/x-www-form-urlencoded-Text (am Anfang oder direkt
+        // nach einem '&', also nie ein Teil eines anderen Feldnamens oder Werts) und dekodiert es.
+        // false, wenn das Feld fehlt oder (kodiert) nicht in out passt.
+        static bool get_form_field(const char *body, const char *name, char *out, size_t out_len)
+        {
+            const size_t name_len = strlen(name);
+            for (const char *p = body; p && *p;)
+            {
+                if (strncmp(p, name, name_len) == 0 && p[name_len] == '=')
+                {
+                    const char *v = p + name_len + 1;
+                    const size_t n = strcspn(v, "&");
+                    if (n >= out_len) return false;
+                    memcpy(out, v, n);
+                    out[n] = '\0';
+                    url_decode(out);
+                    return true;
+                }
+                p = strchr(p, '&');
+                if (p) p++;
+            }
+            return false;
+        }
+
         static std::string generate_random_token()
         {
             char token[33];
@@ -1200,6 +1224,109 @@ namespace webmanager
             if (!delete_user(username)) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "User not found"); return ESP_FAIL; }
             invalidate_all_sessions_for_user(username);
             ESP_LOGI(TAG, "Admin '%s': user '%s' deleted", adminUsername.c_str(), username);
+            httpd_resp_sendstr(req, "OK");
+            return ESP_OK;
+        }
+
+        // Eigenes Kennwort aendern (Dialog "Kennwort aendern" der Web-UI). Felder (form-urlencoded):
+        // current = aktuelles Kennwort, new = neues Kennwort (8..63 Zeichen). Ziel ist der angemeldete
+        // Nutzer; bei abgeschaltetem Login der Admin aus Begin() -- so laesst sich das gespeicherte Kennwort
+        // auch dann setzen und gilt, sobald der Login wieder eingeschaltet ist. Das aktuelle Kennwort wird
+        // immer geprueft, wenn der Nutzer schon gespeichert ist. Danach sind alle Sessions des Nutzers
+        // ungueltig ("ueberall abmelden"); der aufrufende Browser bekommt gleich eine neue.
+        // Antwort: 200 "OK", sonst 400/401/403/500 mit einer deutschen Meldung fuer den Dialog.
+        esp_err_t handle_account_password_post(httpd_req_t *req)
+        {
+            std::string username;
+            uint8_t roles = 0;
+            if (!authenticate_request(req, username, roles))
+            {
+                httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Anmeldung erforderlich");
+                return ESP_FAIL;
+            }
+            if (authenticationDisabled)
+            {
+                username = bootstrap_admin_username;
+                roles = (uint8_t)Role::Admin;
+            }
+
+            // kodiert bis zu 3 Byte je Zeichen: 2 x 63 Zeichen passen sicher hinein
+            char buf[512] = {0};
+            if (req->content_len == 0 || req->content_len >= sizeof(buf))
+            {
+                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Ungültige Anfrage");
+                return ESP_FAIL;
+            }
+            size_t got = 0;
+            int timeouts = 0;
+            while (got < req->content_len)
+            {
+                int r = httpd_req_recv(req, buf + got, req->content_len - got);
+                if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= 3) continue;
+                if (r <= 0)
+                {
+                    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Ungültige Anfrage");
+                    return ESP_FAIL;
+                }
+                got += (size_t)r;
+            }
+            buf[got] = '\0';
+
+            char current[200] = {0}, newPassword[200] = {0};
+            if (!get_form_field(buf, "new", newPassword, sizeof(newPassword)))
+            {
+                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Das neue Kennwort fehlt.");
+                return ESP_FAIL;
+            }
+            get_form_field(buf, "current", current, sizeof(current)); // darf fehlen, solange der Nutzer nicht gespeichert ist
+            const size_t len = strlen(newPassword);
+            if (len < 8)
+            {
+                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Das neue Kennwort braucht mindestens 8 Zeichen.");
+                return ESP_FAIL;
+            }
+            if (len > 63) // mehr nimmt /login nicht an
+            {
+                httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Das neue Kennwort darf höchstens 63 Zeichen haben.");
+                return ESP_FAIL;
+            }
+
+            StoredUser user;
+            const bool existed = load_user(username, user);
+            if (existed && !constant_time_equals(hash_password(user.salt, current), user.passwordHash))
+            {
+                ESP_LOGW(TAG, "Password change for user '%s' rejected: wrong current password", username.c_str());
+                httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Das aktuelle Kennwort ist falsch.");
+                return ESP_FAIL;
+            }
+            if (!existed)
+            {
+                user.username = username;
+                user.roles = roles;
+                user.epoch = 0;
+            }
+            else
+            {
+                user.epoch++;
+            }
+            user.salt = generate_salt_hex();
+            user.passwordHash = hash_password(user.salt, newPassword);
+            if (!save_user(user))
+            {
+                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Das Kennwort konnte nicht gespeichert werden.");
+                return ESP_FAIL;
+            }
+            invalidate_all_sessions_for_user(username);
+            ESP_LOGI(TAG, "User '%s' changed the password%s", username.c_str(), authenticationDisabled ? " (login currently disabled)" : "");
+
+            char session_cookie_buf[160];
+            char username_cookie_buf[160];
+            if (!authenticationDisabled)
+            {
+                std::string token = create_session(user);
+                set_session_cookies(req, token, user.username, session_cookie_buf, username_cookie_buf);
+            }
+            httpd_resp_set_type(req, "text/plain; charset=utf-8");
             httpd_resp_sendstr(req, "OK");
             return ESP_OK;
         }
@@ -1951,6 +2078,14 @@ namespace webmanager
                 { return static_cast<aWebmanagerBase *>(req->user_ctx)->handle_admin_users_delete_post(req); },
                 this, false, false, nullptr};
             ESP_ERROR_CHECK(httpd_register_uri_handler(httpd_handle, &admin_users_delete_post));
+
+            httpd_uri_t account_password_post = {
+                "/account/password",
+                HTTP_POST,
+                [](httpd_req_t *req)
+                { return static_cast<aWebmanagerBase *>(req->user_ctx)->handle_account_password_post(req); },
+                this, false, false, nullptr};
+            ESP_ERROR_CHECK(httpd_register_uri_handler(httpd_handle, &account_password_post));
 
             httpd_uri_t webmanager_ws = {
                 "/webmanager_ws",
